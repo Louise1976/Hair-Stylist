@@ -76,6 +76,15 @@
   </div>
 
   <section>
+    <h2>Invoices from Gmail</h2>
+    <a href="https://mail.google.com/mail/#search/has%3Aattachment%20%7Binvoice%20receipt%20statement%7D" target="_blank" rel="noopener noreferrer">Find invoice attachments in Gmail</a>
+    <p>Open the attachment in Gmail. On iPhone, tap Share, then Save to Files. Return here to select the saved PDF or image.</p>
+    <button type="button" onclick="document.getElementById('mailFile').click()">Import email attachment</button>
+    <input type="file" id="mailFile" accept="application/pdf,.pdf,image/*" hidden>
+    <div id="mailStatus" role="status"></div>
+  </section>
+
+  <section>
     <h2 id="formTitle">Add entry</h2>
     <form id="f" onsubmit="addEntry(event)">
       <div class="full toggle">
@@ -152,7 +161,7 @@
   </section>
 </main>
 
-<input id="entryPhoto" type="file" accept="image/*" hidden>
+<input id="entryPhoto" type="file" accept="image/*,application/pdf,.pdf" hidden>
 <p id="entryPhotoStatus" role="status"></p>
 <dialog id="viewer"><button class="ghost" onclick="viewer.close()">✕</button><img id="viewImg" alt="Receipt"></dialog>
 
@@ -173,6 +182,79 @@ let scannedFields={};
 let editingId = null;
 let receiptQueue = [];
 let selectedReceipt = null;
+let selectedPDF=null;
+
+async function prepareAttachment(file){
+  if(file.type!=="application/pdf" && !/\.pdf$/i.test(file.name)){
+    return {image:file,pdf:null};
+  }
+  const base="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/";
+  const library=await import(base+"pdf.min.mjs");
+  library.GlobalWorkerOptions.workerSrc=base+"pdf.worker.min.mjs";
+  const bytes=await file.arrayBuffer();
+  const task=library.getDocument({data:bytes,isEvalSupported:false});
+  try {
+    const pdf=await task.promise;
+    let number=1;
+    if(pdf.numPages>1){
+      const choice=prompt("Which page shows the invoice total? Enter a page from 1 to "+pdf.numPages+". The full PDF will be saved.",String(pdf.numPages));
+      if(choice===null) return null;
+      number=Number(choice);
+      if(!Number.isInteger(number)||number<1||number>pdf.numPages) throw Error("Choose a valid page.");
+    }
+    const page=await pdf.getPage(number);
+    const size=page.getViewport({scale:1});
+    const viewport=page.getViewport({scale:2200/Math.max(size.width,size.height)});
+    const canvas=document.createElement("canvas");
+    canvas.width=Math.ceil(viewport.width);
+    canvas.height=Math.ceil(viewport.height);
+    await page.render({canvasContext:canvas.getContext("2d"),viewport}).promise;
+    const image=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+    if(!image) throw Error("Could not render the page.");
+    const original=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result);
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsDataURL(file.slice(0,file.size,"application/pdf"));
+    });
+    return {image,pdf:original};
+  } finally {await task.destroy();}
+}
+
+function downloadPDF(id){
+  const entry=data.find(row=>row.id===id);
+  if(!entry?.pdf?.startsWith("data:application/pdf;base64,")) return;
+  const link=document.createElement("a");
+  link.href=entry.pdf;
+  link.download="invoice-"+entry.date+".pdf";
+  link.click();
+}
+
+document.getElementById("mailFile").onchange=async event=>{
+  const file=event.target.files[0];
+  event.target.value="";
+  if(!file) return;
+  const form=document.getElementById("f");
+  if((editingId || selectedReceipt || form.amount.value || form.party.value || form.desc.value || form.invoice.value || form.vat.value) &&
+    !confirm("Start a new entry from this attachment? This replaces the unsaved form.")) return;
+  const status=document.getElementById("mailStatus");
+  status.textContent="Opening attachment…";
+  document.body.inert=true;
+  let attachment;
+  try {
+    attachment=await prepareAttachment(file);
+    status.textContent=attachment ? "Review the scanned details below before saving." : "";
+  } catch(error){
+    status.textContent="Could not open this attachment. Try a screenshot of the invoice page.";
+    return;
+  } finally {document.body.inert=false;}
+  if(!attachment) return;
+  cancelEditing();
+  readReceipt(attachment.image,attachment.pdf);
+  form.scrollIntoView({block:"start"});
+};
+
+
 let viewer = document.getElementById("viewer");
 
 // Build the tax-year picker (UK tax year runs 6 April to 5 April)
@@ -278,6 +360,7 @@ async function addEntry(ev){
   const f = ev.target;
   const btn = f.querySelector("button[type=submit]");
   if(btn.disabled) return;
+  if(selectedReceipt && editingId && data.find(e=>e.id===editingId)?.pdf && !confirm("Replace the saved PDF with this image?")) return;
   if(selectedReceipt && !f.invoice.value.trim() && !confirm("No invoice number entered. Save this receipt without one?")) return;
   scan++;
   btn.disabled = true;
@@ -297,10 +380,12 @@ async function addEntry(ev){
       desc: f.desc.value.trim(),
       pay: f.pay.value,
       invoice: f.invoice.value.trim(),
+      pdf: photoFile ? selectedPDF : data.find(e=>e.id===editingId)?.pdf || null,
       photo: photo || (editingId ? data.find(e=>e.id===editingId)?.photo : null) || null
     };
     await save(editingId ? data.map(e=>e.id===editingId ? {...e,...entry} : e) : [...data,entry]);
     cancelEditing();
+    document.getElementById("mailStatus").textContent="";
 
     document.getElementById("saveMsg").textContent = "Saved ✓";
     fillYears(); render();
@@ -312,6 +397,7 @@ function clearReview(){
   document.getElementById("scanResult").textContent="";
   document.getElementById("rescan").hidden=true;
   document.getElementById("saveButton").disabled=false;
+  selectedPDF=null;
   selectedReceipt=null;
   scannedFields={};
   scan++;
@@ -361,7 +447,7 @@ async function deleteEntry(id){
 
 function chooseEntryPhoto(id){
   const entry=data.find(e=>e.id===id);
-  if(!entry || (entry.photo && !confirm("Replace the existing photo for this entry?"))) return;
+  if(!entry || (entry.photo && !confirm("Replace the existing attachment, including any saved PDF?"))) return;
   const picker=document.getElementById("entryPhoto");
   picker.value="";
   picker.onchange=async ()=>{
@@ -370,8 +456,10 @@ function chooseEntryPhoto(id){
     const status=document.getElementById("entryPhotoStatus");
     document.body.inert=true;
     try {
-      const photo=await shrinkImage(file);
-      await save(data.map(record=>record.id===id ? {...record,photo} : record));
+      const attachment=await prepareAttachment(file);
+      if(!attachment) return;
+      const photo=await shrinkImage(attachment.image);
+      await save(data.map(record=>record.id===id ? {...record,photo,pdf:attachment.pdf} : record));
       render();
       status.textContent="Photo saved to the existing entry.";
     } catch(err){
@@ -413,7 +501,7 @@ function render(){
       <td><span class="tag">${escapeHTML(e.category)}</span></td>
       <td>${e.photo ? `<img class="thumb" src="${e.photo}" onclick="viewPhoto('${e.id}')" alt="receipt">` : ""}</td>
       <td class="num ${e.type==="in"?"pos":"neg"}">${e.type==="in"?"+":"−"}${money(e.amount)}</td>
-      <td><div class="actions"><button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button><button class="ghost" onclick="editEntry('${e.id}')">Edit</button><button class="danger" onclick="deleteEntry('${e.id}')">Delete</button></div></td>
+      <td><div class="actions">${e.pdf?`<button class="ghost" onclick="downloadPDF('${e.id}')">Download PDF</button>`:""}<button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button><button class="ghost" onclick="editEntry('${e.id}')">Edit</button><button class="danger" onclick="deleteEntry('${e.id}')">Delete</button></div></td>
     </tr>`).join("") : `<tr><td colspan="6" class="muted">No entries for this tax year yet.</td></tr>`;
 
   const byCat = {};
@@ -788,14 +876,15 @@ async function retrySettlementRow(worker,image,tsv,weekly){
   return null;
 }
 
-document.getElementById("rescan").onclick=()=>readReceipt(selectedReceipt);
+document.getElementById("rescan").onclick=()=>readReceipt(selectedReceipt,selectedPDF);
 
-async function readReceipt(file){
+async function readReceipt(file,pdf=null){
   const form=document.getElementById("f");
   for(const [key,previous] of Object.entries(scannedFields)){
     if(form.elements[key].value===previous.value) form.elements[key].value=previous.original;
   }
   clearReview();
+  selectedPDF=pdf;
   selectedReceipt=file || null;
   const token=scan;
   const msg=document.getElementById("saveMsg");
