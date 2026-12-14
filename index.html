@@ -687,6 +687,26 @@ function parseReceipt(text,tsv){
   return {date,amount,invoice,...settlementTotal(lines,tableRows(tsv))};
 }
 
+async function retrySettlementRow(worker,image,tsv){
+  const adjustment=tsv?.split(/\r?\n/).map(line=>line.split("\t"))
+    .find(cells=>cells[0]==="5" && /adjustment/i.test(cells[11]||""));
+  if(!adjustment) return null;
+  const source=new Image();
+  source.src=image;
+  await source.decode();
+  const height=Number(adjustment[9]);
+  const top=Number(adjustment[7])+height;
+  const band=Math.min(height*3,source.height-top);
+  if(band<=0) return null;
+  const crop=document.createElement("canvas");
+  crop.width=source.width*2;
+  crop.height=Math.ceil(band*2);
+  crop.getContext("2d").drawImage(source,0,top,source.width,band,0,0,crop.width,crop.height);
+  await worker.setParameters({tessedit_pageseg_mode:"6"});
+  const {data}=await worker.recognize(crop,{}, {text:true,tsv:true});
+  return parseReceipt(data.text,data.tsv).settlement ? parseReceipt(data.text,data.tsv).amount : null;
+}
+
 async function readReceipt(file){
   const form=document.getElementById("f");
   for(const [key,previous] of Object.entries(scannedFields)){
@@ -709,15 +729,22 @@ async function readReceipt(file){
     const image=await shrinkImage(file,3200);
     if(token!==scan) return;
     const worker=await Tesseract.createWorker?.("eng");
-    let res;
+    let res, retryAmount=null;
     if(worker){
-      try { res=await worker.recognize(image,{}, {text:true,tsv:true}); }
+      try {
+        res=await worker.recognize(image,{}, {text:true,tsv:true});
+        const initialResult=parseReceipt(res.data.text,res.data.tsv);
+        if(token===scan && initialResult.settlement && initialResult.amount==null){
+          retryAmount=await retrySettlementRow(worker,image,res.data.tsv);
+        }
+      }
       finally { await worker.terminate(); }
     } else {
       res=await Tesseract.recognize(image,"eng");
     }
     if(token!==scan) return;
-    const {date,amount,invoice,settlement}=parseReceipt(res.data.text,res.data.tsv);
+    const {date,amount:primaryAmount,invoice,settlement}=parseReceipt(res.data.text,res.data.tsv);
+    const amount=primaryAmount ?? retryAmount;
     const found=[];
     for(const [key,value] of Object.entries({date,amount:amount?.toFixed(2),invoice})){
       if(value && form.elements[key].value===initial[key] && (!initial[key] || (key==="date" && !editingId))){
