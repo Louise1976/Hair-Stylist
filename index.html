@@ -15,9 +15,12 @@
   main { max-width:820px; margin:0 auto; padding:16px; }
   .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:16px; }
   .card { background:var(--card); border-radius:10px; padding:12px; border:1px solid var(--line); }
-  .card small { color:var(--muted); display:block; }
+  .card small { font-weight:600; display:block; }
   .card strong { font-size:20px; }
-  .in strong { color:var(--green); } .out strong { color:var(--red); } .profit strong { color:var(--blue); }
+  .in { color:var(--green); background:#f0fdf4; border-color:#bbf7d0; }
+  .out { color:var(--red); background:#fef2f2; border-color:#fecaca; }
+  .profit { color:var(--blue); background:#eff6ff; border-color:#bfdbfe; }
+  tfoot td { font-weight:700; padding:10px; font-variant-numeric:tabular-nums; }
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:16px; }
   h2 { font-size:16px; margin:0 0 10px; }
   form { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
@@ -137,7 +140,14 @@
 
   <section>
     <h2>Quick summary by category</h2>
-    <table><tbody id="summary"></tbody></table>
+    <table>
+      <tbody id="summary"></tbody>
+      <tfoot>
+        <tr class="in"><td>Total income</td><td class="num" id="sumIn"></td></tr>
+        <tr class="out"><td>Total expenses</td><td class="num" id="sumOut"></td></tr>
+        <tr class="profit"><td>Profit</td><td class="num" id="sumProfit"></td></tr>
+      </tfoot>
+    </table>
   </section>
 </main>
 
@@ -387,12 +397,10 @@ function render(){
 
   const tin = list.filter(e=>e.type==="in").reduce((s,e)=>s+e.amount,0);
   const tout = list.filter(e=>e.type==="out").reduce((s,e)=>s+e.amount,0);
-  document.getElementById("tIn").textContent = money(tin);
-  document.getElementById("tOut").textContent = money(tout);
-  const p = tin - tout;
-  const pe = document.getElementById("tProfit");
-  pe.textContent = money(p);
-  pe.style.color = p < 0 ? "var(--red)" : "";
+  for(const [key,value] of Object.entries({In:tin,Out:tout,Profit:tin-tout})){
+    document.getElementById("t"+key).textContent = money(value);
+    document.getElementById("sum"+key).textContent = money(value);
+  }
 
   const shown = list.filter(e => filter==="all" || e.type===filter);
   document.getElementById("count").textContent = `${shown.length} entr${shown.length===1?"y":"ies"} in ${yearLabel(year)}`;
@@ -410,7 +418,7 @@ function render(){
   list.forEach(e => { const k = (e.type==="in"?"IN: ":"") + e.category; byCat[k] = (byCat[k]||0) + e.amount; });
   const keys = Object.keys(byCat).sort((a,b)=>byCat[b]-byCat[a]);
   document.getElementById("summary").innerHTML = keys.length
-    ? keys.map(k=>`<tr><td>${escapeHTML(k)}</td><td class="num">${money(byCat[k])}</td></tr>`).join("")
+    ? keys.map(k=>`<tr class="${k.startsWith("IN: ")?"pos":"neg"}"><td>${escapeHTML(k)}</td><td class="num">${money(byCat[k])}</td></tr>`).join("")
     : `<tr><td class="muted">Nothing to summarise yet.</td></tr>`;
 }
 
