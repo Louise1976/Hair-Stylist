@@ -57,6 +57,9 @@
   dialog { border:none; border-radius:10px; padding:0; max-width:95vw; }
   dialog img { max-width:95vw; max-height:85vh; display:block; }
   dialog button { position:absolute; top:8px; right:8px; }
+  #mailReturn { width:min(380px,90vw); padding:20px; color:var(--ink); }
+  #mailReturn button { position:static; }
+  #mailReturn::backdrop { background:rgba(15,23,42,.48); }
   @media (max-width:600px){ form{grid-template-columns:1fr;} .cards{grid-template-columns:1fr;} }
 </style>
 </head>
@@ -177,6 +180,15 @@
   </section>
 </main>
 
+<dialog id="mailReturn" aria-labelledby="returnTitle">
+  <h2 id="returnTitle">Continue with your invoice</h2>
+  <p id="returnEntry"></p>
+  <p>Choose the file you saved from Gmail.</p>
+  <div class="row">
+    <button type="button" id="returnAttach">Attach saved file</button>
+    <button type="button" class="ghost" onclick="dismissMailReturn()">Cancel</button>
+  </div>
+</dialog>
 <input id="existingMail" type="file" accept="image/*,application/pdf,.pdf" hidden>
 <input id="entryPhoto" type="file" accept="image/*,application/pdf,.pdf" hidden>
 <p id="entryPhotoStatus" role="status"></p>
@@ -251,6 +263,7 @@ document.getElementById("mailFile").onchange=async event=>{
   const file=event.target.files[0];
   event.target.value="";
   if(!file) return;
+  dismissMailReturn();
   const form=document.getElementById("f");
   if((editingId || selectedReceipt || form.amount.value || form.party.value || form.desc.value || form.invoice.value || form.vat.value) &&
     !confirm("Start a new entry from this attachment? This replaces the unsaved form.")) return;
@@ -327,6 +340,7 @@ async function openBooks(){
     if(!Array.isArray(data)) throw Error();
     fillCats(); fillYears(); render();
     document.body.inert=false;
+    restoreMailReturn();
   } catch {
     document.getElementById("saveMsg").textContent="Could not open your books. Check browser storage and reload. Do not clear site data.";
     alert("Books could not be opened. No records were changed. Check browser storage and reload.");
@@ -426,6 +440,44 @@ function clearReview(){
 const gmailSearch=document.querySelector(".gmail-search").cloneNode(true);
 gmailSearch.textContent="Add email invoice";
 document.getElementById("editMail").prepend(gmailSearch.cloneNode(true)," ");
+const returnDialog=document.getElementById("mailReturn");
+const returnKey=KEY+".gmailReturn";
+function dismissMailReturn(){
+  returnDialog.close();
+  try {sessionStorage.removeItem(returnKey);} catch {}
+}
+returnDialog.oncancel=dismissMailReturn;
+
+function showMailReturn(target){
+  const entry=data.find(row=>row.id===target.id);
+  if(target.id && !entry) return dismissMailReturn();
+  document.getElementById("returnEntry").textContent=entry
+    ? [fmtDate(entry.date),entry.party || entry.category,money(entry.amount)].join(" · ")
+    : "New accounting entry";
+  const attach=document.getElementById("returnAttach");
+  attach.textContent=entry ? "Attach saved file" : "Import saved file";
+  attach.onclick=()=>{
+    if(!entry) document.getElementById("mailFile").click();
+    else chooseEmailInvoice(entry.id,target.edit);
+  };
+  if(!returnDialog.open) returnDialog.showModal();
+}
+function restoreMailReturn(){
+  let target;
+  try {target=JSON.parse(sessionStorage.getItem(returnKey));} catch {return;}
+  if(!target) return;
+  if(target.edit && data.some(row=>row.id===target.id)) editEntry(target.id);
+  showMailReturn(target);
+}
+document.addEventListener("click",event=>{
+  const link=event.target.closest(".gmail-search");
+  if(!link || event.defaultPrevented) return;
+  const edit=!!link.closest("#editMail");
+  const id=edit ? editingId : link.closest("[data-entry-id]")?.dataset.entryId;
+  const target={id,edit};
+  try {sessionStorage.setItem(returnKey,JSON.stringify(target));} catch {}
+  setTimeout(()=>showMailReturn(target),0);
+});
 let pendingInvoice=null;
 function resetInvoiceEdit(entry){
   pendingInvoice=null;
@@ -443,6 +495,7 @@ function chooseEmailInvoice(id,stage=false){
   picker.onchange=async ()=>{
     const file=picker.files[0];
     if(!file) return;
+    dismissMailReturn();
     document.body.inert=true;
     try {
       const invoice=await new Promise((resolve,reject)=>{
@@ -579,7 +632,7 @@ function render(){
       <td><span class="tag">${escapeHTML(e.category)}</span></td>
       <td>${e.photo ? `<img class="thumb" src="${e.photo}" onclick="viewPhoto('${e.id}')" alt="receipt">` : ""}</td>
       <td class="num ${e.type==="in"?"pos":"neg"}">${e.type==="in"?"+":"−"}${money(e.amount)}</td>
-      <td><div class="actions">
+      <td><div class="actions" data-entry-id="${escapeHTML(e.id)}">
         ${e.pdf?`<button class="ghost" onclick="downloadPDF('${e.id}')">Download PDF</button>`:""}
         <button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button>
         <button class="ghost" onclick="editEntry('${e.id}')">Edit</button>
