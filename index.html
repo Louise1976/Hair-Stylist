@@ -94,7 +94,7 @@
       </label>
       <label class="full">Invoice number (if shown)<input name="invoice" type="text" maxlength="80" placeholder="Check the reference on the invoice"></label>
       <label class="full">Receipt or ledger photo
-        <input type="file" name="photo" accept="image/*" capture="environment" id="photo">
+        <input type="file" name="photo" accept="image/*" id="photo">
       </label>
       <div class="full" id="review" hidden>
         <img id="preview" alt="Selected receipt" style="max-width:100%;max-height:260px">
@@ -159,6 +159,7 @@ let data = [], db, revision = 0, scan = 0, previewURL, legacy;
 let scannedFields={};
 let editingId = null;
 let receiptQueue = [];
+let selectedReceipt = null;
 let viewer = document.getElementById("viewer");
 
 // Build the tax-year picker (UK tax year runs 6 April to 5 April)
@@ -265,13 +266,13 @@ async function addEntry(ev){
   const f = ev.target;
   const btn = f.querySelector("button[type=submit]");
   if(btn.disabled) return;
-  if(f.photo.files.length && !f.invoice.value.trim() && !confirm("No invoice number entered. Save this receipt without one?")) return;
+  if(selectedReceipt && !f.invoice.value.trim() && !confirm("No invoice number entered. Save this receipt without one?")) return;
   scan++;
   btn.disabled = true;
   document.body.inert=true;
   try {
     document.getElementById("saveMsg").textContent = "Saving…";
-    const photoFile = f.photo.files[0];
+    const photoFile = selectedReceipt;
     const photo = photoFile ? await shrinkImage(photoFile) : null;
     const entry = {
       id: editingId || Date.now().toString(36) + Math.random().toString(36).slice(2,6),
@@ -296,6 +297,7 @@ async function addEntry(ev){
 }
 
 function clearReview(){
+  selectedReceipt=null;
   scannedFields={};
   scan++;
   if(previewURL) URL.revokeObjectURL(previewURL);
@@ -538,13 +540,14 @@ async function queueFiles(ev){
   const files=[...ev.target.files];
   ev.target.value="";
   const csv=files.filter(f=>/\.csv$/i.test(f.name));
-  const images=files.filter(f=>f.type.startsWith("image/"));
+  const images=files.filter(f=>f.type.startsWith("image/") || /\.(png|jpe?g|webp|heic|heif|gif|bmp)$/i.test(f.name));
   for (const file of csv){
     try { alert(`${file.name}: ${await importCSVText(await file.text())}`); }
     catch(e){ alert(`${file.name}: ${e.message}`); }
   }
   receiptQueue.push(...images);
   updateReceiptQueue();
+  if(images.length) loadNextReceipt();
 }
 function updateReceiptQueue(){
   document.getElementById("queueStatus").textContent=receiptQueue.length
@@ -555,14 +558,12 @@ function updateReceiptQueue(){
 function clearReceiptQueue(){receiptQueue=[];updateReceiptQueue();}
 function loadNextReceipt(){
   if (!receiptQueue.length) return;
-  const existing=editingId || document.getElementById("photo").files.length || document.querySelector("[name=amount]").value;
+  const existing=editingId || selectedReceipt || document.querySelector("[name=amount]").value;
   if (existing && !confirm("Load the next image? Any unsaved details and receipt in the entry form will be replaced.")) return;
   cancelEditing();
   const file=receiptQueue.shift();
-  const dt=new DataTransfer();dt.items.add(file);
-  const input=document.getElementById("photo");input.files=dt.files;
   updateReceiptQueue();
-  readReceipt({target:input});
+  readReceipt(file);
   document.getElementById("f").scrollIntoView({behavior:"smooth",block:"start"});
 }
 
@@ -577,7 +578,7 @@ function download(name, text, type){
 document.querySelector('input[name=date]').value = new Date().toISOString().slice(0,10);
 openBooks();
 document.getElementById("year").addEventListener("change", render);
-document.getElementById("photo").addEventListener("change", readReceipt);
+document.getElementById("photo").addEventListener("change", event=>readReceipt(event.target.files[0]));
 
 // UK date format: day/month/year
 function fmtDate(iso){
@@ -629,13 +630,14 @@ function parseReceipt(text){
   return {date,amount,invoice};
 }
 
-async function readReceipt(ev){
+async function readReceipt(file){
   const form=document.getElementById("f");
   for(const [key,previous] of Object.entries(scannedFields)){
     if(form.elements[key].value===previous.value) form.elements[key].value=previous.original;
   }
   clearReview();
-  const file=ev.target.files[0], token=scan;
+  selectedReceipt=file || null;
+  const token=scan;
   const msg=document.getElementById("saveMsg");
   msg.textContent="";
   if(!file) return;
@@ -647,7 +649,9 @@ async function readReceipt(ev){
   try {
     await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
     if(token!==scan) return;
-    const res=await Tesseract.recognize(file,"eng");
+    const image=await shrinkImage(file);
+    if(token!==scan) return;
+    const res=await Tesseract.recognize(image,"eng");
     if(token!==scan) return;
     const {date,amount,invoice}=parseReceipt(res.data.text);
     const found=[];
@@ -659,8 +663,10 @@ async function readReceipt(ev){
       }
     }
     msg.textContent=found.length?"Please check the scanned "+found.join(", ")+". Enter any missing details.":"Check the photo and enter the details manually.";
-  } catch {
-    if(token===scan) msg.textContent="Scan unavailable. Check the photo and enter the details manually.";
+  } catch(err) {
+    if(token===scan) msg.textContent=err.message?.includes("JPEG or PNG")
+      ? "This image could not be opened. Try uploading a PNG screenshot or JPEG photo."
+      : "The scanner could not start. Check your connection and select the image again, or enter its details manually.";
   }
 }
 </script>
