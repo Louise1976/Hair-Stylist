@@ -596,6 +596,24 @@ function loadScript(src){
   });
 }
 
+function settlementTotal(lines){
+  // The payment row is the only amount we use from a weekly settlement.
+  const paymentRow=/\btotal\s+(?:left\s+)?due\s*[\s(|[]*(?:by\s+)?bacs\b/i;
+  const isSettlement=lines.some(line=>paymentRow.test(line)) ||
+    (lines.some(line=>/week\s*end/i.test(line)) && lines.some(line=>/chair\s*rent/i.test(line)));
+  if(!isSettlement) return null;
+
+  const index=lines.findIndex(line=>paymentRow.test(line));
+  if(index<0) return {amount:null,settlement:true};
+  const line=lines[index];
+  const afterLabel=line.slice(line.match(paymentRow).index+line.match(paymentRow)[0].length);
+  const moneyOnly=/^[\s|()[\]]*(?:£|GBP)?\s*([\d,]+\.\d{2})[\s|()[\]]*$/i;
+  const inline=afterLabel.match(moneyOnly);
+  const stacked=/^[\s|()[\]]*$/.test(afterLabel) ? lines[index+1]?.match(moneyOnly) : null;
+  const value=(inline || stacked)?.[1];
+  return {amount:value ? csvAmount(value) : null,settlement:true};
+}
+
 function parseReceipt(text){
   const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   const months="jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
@@ -627,7 +645,7 @@ function parseReceipt(text){
     const value=prices.at(-1)?.[1] || source.match(/(?:£|GBP)\s*(\d+)$/i)?.[1];
     if(value && csvAmount(value)>0){amount=csvAmount(value);best=score;}
   }
-  return {date,amount,invoice};
+  return {date,amount,invoice,...settlementTotal(lines)};
 }
 
 async function readReceipt(file){
@@ -653,7 +671,7 @@ async function readReceipt(file){
     if(token!==scan) return;
     const res=await Tesseract.recognize(image,"eng");
     if(token!==scan) return;
-    const {date,amount,invoice}=parseReceipt(res.data.text);
+    const {date,amount,invoice,settlement}=parseReceipt(res.data.text);
     const found=[];
     for(const [key,value] of Object.entries({date,amount:amount?.toFixed(2),invoice})){
       if(value && form.elements[key].value===initial[key] && (!initial[key] || (key==="date" && !editingId))){
@@ -661,6 +679,14 @@ async function readReceipt(file){
         form.elements[key].value=value;
         found.push(key==="invoice"?"invoice number":key);
       }
+    }
+    if(settlement && amount==null){
+      msg.textContent="Weekly settlement detected. Enter the amount from Total Left Due (By BACS) if the scan could not read it.";
+      return;
+    }
+    if(settlement && found.includes("amount")){
+      msg.textContent="Check the amount against Total Left Due (By BACS) and choose the correct Money in or Money out option before saving.";
+      return;
     }
     msg.textContent=found.length?"Please check the scanned "+found.join(", ")+". Enter any missing details.":"Check the photo and enter the details manually.";
   } catch(err) {
