@@ -120,8 +120,8 @@
         <input type="file" name="photo" accept="image/*" id="photo">
       </label>
       <div class="full" id="editMail" hidden>
-        <button type="button" id="addMail" onclick="chooseEmailInvoice(editingId,true)">Add email invoice</button>
-        <p class="muted">Choose a PDF or image saved from Gmail, then tap Save changes.</p>
+        <button type="button" class="ghost" id="addMail" onclick="chooseEmailInvoice(editingId,true)">Attach saved file</button>
+        <p class="muted">Save the invoice from Gmail to Files, then return here to attach it and tap Save changes.</p>
         <span id="pendingMail" role="status"></span>
       </div>
       <div class="full" id="review" hidden>
@@ -423,14 +423,15 @@ function clearReview(){
   document.getElementById("review").hidden=true;
   document.getElementById("preview").removeAttribute("src");
 }
-const gmailSearch=document.querySelector(".gmail-search");
+const gmailSearch=document.querySelector(".gmail-search").cloneNode(true);
+gmailSearch.textContent="Add email invoice";
 document.getElementById("editMail").prepend(gmailSearch.cloneNode(true)," ");
 let pendingInvoice=null;
 function resetInvoiceEdit(entry){
   pendingInvoice=null;
   document.getElementById("editMail").hidden=!entry;
   document.getElementById("pendingMail").textContent="";
-  document.getElementById("addMail").textContent=entry?.emailInvoice ? "Replace email invoice" : "Add email invoice";
+  document.getElementById("addMail").textContent=entry?.emailInvoice ? "Replace saved file" : "Attach saved file";
 }
 
 function chooseEmailInvoice(id,stage=false){
@@ -583,7 +584,7 @@ function render(){
         <button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button>
         <button class="ghost" onclick="editEntry('${e.id}')">Edit</button>
         ${gmailSearch.outerHTML}
-        <button class="ghost" onclick="chooseEmailInvoice('${e.id}')">${e.emailInvoice?"Replace email invoice":"Add email invoice"}</button>
+        <button class="ghost" onclick="chooseEmailInvoice('${e.id}')">${e.emailInvoice?"Replace saved file":"Attach saved file"}</button>
         ${e.emailInvoice?`<button class="ghost" onclick="downloadEmailInvoice('${e.id}')">Download email invoice</button>`:""}
         <button class="danger" onclick="deleteEntry('${e.id}')">Delete</button>
       </div></td>
