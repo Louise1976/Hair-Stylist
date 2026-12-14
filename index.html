@@ -43,6 +43,17 @@
   .muted { color:var(--muted); font-size:13px; }
   .actions { display:flex; gap:5px; flex-wrap:wrap; }
   .actions button { padding:6px 9px; }
+  .gmail-search { display:inline-block; background:var(--blue); color:white; padding:8px 10px; border-radius:8px; text-decoration:none; font-size:14px; }
+  @media(max-width:700px){
+    .entries, #rows { display:block; }
+    .entries thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+    #rows tr { display:grid; grid-template-columns:minmax(0,1fr) auto; padding:10px 0; border-bottom:1px solid var(--line); }
+    #rows td { border:0; overflow-wrap:anywhere; padding:5px 0; }
+    #rows td:nth-child(5) { grid-area:1/2; font-weight:700; }
+    #rows td:nth-child(4) { grid-area:2/2/4/3; text-align:right; }
+    #rows td:last-child { grid-column:1/-1; }
+    .actions button, .actions a { min-height:42px; display:flex; align-items:center; }
+  }
   dialog { border:none; border-radius:10px; padding:0; max-width:95vw; }
   dialog img { max-width:95vw; max-height:85vh; display:block; }
   dialog button { position:absolute; top:8px; right:8px; }
@@ -77,7 +88,7 @@
 
   <section>
     <h2>Invoices from Gmail</h2>
-    <a href="https://mail.google.com/mail/#search/has%3Aattachment%20%7Binvoice%20receipt%20statement%7D" target="_blank" rel="noopener noreferrer">Find invoice attachments in Gmail</a>
+    <a class="gmail-search" href="https://mail.google.com/mail/#search/has%3Aattachment%20%7Binvoice%20receipt%20statement%7D" target="_blank" rel="noopener noreferrer">Find invoice attachments in Gmail</a>
     <p>Open the attachment in Gmail. On iPhone, tap Share, then Save to Files. Return here to select the saved PDF or image.</p>
     <button type="button" onclick="document.getElementById('mailFile').click()">Import email attachment</button>
     <input type="file" id="mailFile" accept="application/pdf,.pdf,image/*" hidden>
@@ -146,7 +157,7 @@
       <span class="muted" id="count"></span>
     </div>
     <div style="overflow-x:auto">
-      <table>
+      <table class="entries">
         <thead><tr><th>Date</th><th>Details</th><th>Category</th><th>Photo</th><th class="num">Amount</th><th></th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
@@ -412,6 +423,8 @@ function clearReview(){
   document.getElementById("review").hidden=true;
   document.getElementById("preview").removeAttribute("src");
 }
+const gmailSearch=document.querySelector(".gmail-search");
+document.getElementById("editMail").prepend(gmailSearch.cloneNode(true)," ");
 let pendingInvoice=null;
 function resetInvoiceEdit(entry){
   pendingInvoice=null;
@@ -569,6 +582,7 @@ function render(){
         ${e.pdf?`<button class="ghost" onclick="downloadPDF('${e.id}')">Download PDF</button>`:""}
         <button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button>
         <button class="ghost" onclick="editEntry('${e.id}')">Edit</button>
+        ${gmailSearch.outerHTML}
         <button class="ghost" onclick="chooseEmailInvoice('${e.id}')">${e.emailInvoice?"Replace email invoice":"Add email invoice"}</button>
         ${e.emailInvoice?`<button class="ghost" onclick="downloadEmailInvoice('${e.id}')">Download email invoice</button>`:""}
         <button class="danger" onclick="deleteEntry('${e.id}')">Delete</button>
