@@ -108,6 +108,11 @@
       <label class="full">Receipt or ledger photo
         <input type="file" name="photo" accept="image/*" id="photo">
       </label>
+      <div class="full" id="editMail" hidden>
+        <button type="button" id="addMail" onclick="chooseEmailInvoice(editingId,true)">Add email invoice</button>
+        <p class="muted">Choose a PDF or image saved from Gmail, then tap Save changes.</p>
+        <span id="pendingMail" role="status"></span>
+      </div>
       <div class="full" id="review" hidden>
         <img id="preview" alt="Selected receipt" style="max-width:100%;max-height:260px">
         <p class="muted">Check the invoice number, date and full total before saving. Leave the number blank for an unnumbered receipt.</p>
@@ -161,6 +166,7 @@
   </section>
 </main>
 
+<input id="existingMail" type="file" accept="image/*,application/pdf,.pdf" hidden>
 <input id="entryPhoto" type="file" accept="image/*,application/pdf,.pdf" hidden>
 <p id="entryPhotoStatus" role="status"></p>
 <dialog id="viewer"><button class="ghost" onclick="viewer.close()">✕</button><img id="viewImg" alt="Receipt"></dialog>
@@ -380,6 +386,7 @@ async function addEntry(ev){
       desc: f.desc.value.trim(),
       pay: f.pay.value,
       invoice: f.invoice.value.trim(),
+      ...(editingId && pendingInvoice ? {emailInvoice:pendingInvoice} : {}),
       pdf: photoFile ? selectedPDF : data.find(e=>e.id===editingId)?.pdf || null,
       photo: photo || (editingId ? data.find(e=>e.id===editingId)?.photo : null) || null
     };
@@ -405,11 +412,67 @@ function clearReview(){
   document.getElementById("review").hidden=true;
   document.getElementById("preview").removeAttribute("src");
 }
+let pendingInvoice=null;
+function resetInvoiceEdit(entry){
+  pendingInvoice=null;
+  document.getElementById("editMail").hidden=!entry;
+  document.getElementById("pendingMail").textContent="";
+  document.getElementById("addMail").textContent=entry?.emailInvoice ? "Replace email invoice" : "Add email invoice";
+}
+
+function chooseEmailInvoice(id,stage=false){
+  const entry=data.find(row=>row.id===id);
+  if(!entry) return;
+  if(entry.emailInvoice && !confirm("Replace this entry’s saved email invoice?")) return;
+  const picker=document.getElementById("existingMail");
+  picker.value="";
+  picker.onchange=async ()=>{
+    const file=picker.files[0];
+    if(!file) return;
+    document.body.inert=true;
+    try {
+      const invoice=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result);
+        reader.onerror=()=>reject(reader.error);
+        reader.readAsDataURL(/\.pdf$/i.test(file.name) ? file.slice(0,file.size,"application/pdf") : file);
+      });
+      if(!/^data:(application\/pdf|image\/(jpeg|png|webp|heic|heif|gif));base64,/i.test(invoice)){
+        throw Error("Choose a PDF or a supported image.");
+      }
+      if(stage){
+        if(editingId!==id) return;
+        pendingInvoice=invoice;
+        document.getElementById("pendingMail").textContent=file.name+" ready to save.";
+      } else {
+        await save(data.map(row=>row.id===id ? {...row,emailInvoice:invoice} : row));
+        if(editingId===id) resetInvoiceEdit(data.find(row=>row.id===id));
+        render();
+        document.getElementById("entryPhotoStatus").textContent="Email invoice saved.";
+      }
+    } catch(error){
+      alert("Could not attach invoice. "+error.message);
+    } finally {document.body.inert=false;}
+  };
+  picker.click();
+}
+
+function downloadEmailInvoice(id){
+  const entry=data.find(row=>row.id===id);
+  const type=entry?.emailInvoice?.match(/^data:(?:application\/(pdf)|image\/(jpeg|png|webp|heic|heif|gif));base64,/i);
+  if(!type) return;
+  const link=document.createElement("a");
+  link.href=entry.emailInvoice;
+  link.download="email-invoice-"+entry.date+"."+(type[1]||type[2]);
+  link.click();
+}
+
 function editEntry(id){
   clearReview();
   const e = data.find(x=>x.id===id);
   if (!e) return;
   editingId = id;
+  resetInvoiceEdit(e);
   const f = document.getElementById("f");
   f.reset();
   f.querySelector(`input[name="type"][value="${e.type}"]`).checked = true;
@@ -425,6 +488,7 @@ function editEntry(id){
 
 function cancelEditing(){
   clearReview();
+  resetInvoiceEdit(null);
   editingId = null;
   const f = document.getElementById("f");
   f.reset();
@@ -501,7 +565,14 @@ function render(){
       <td><span class="tag">${escapeHTML(e.category)}</span></td>
       <td>${e.photo ? `<img class="thumb" src="${e.photo}" onclick="viewPhoto('${e.id}')" alt="receipt">` : ""}</td>
       <td class="num ${e.type==="in"?"pos":"neg"}">${e.type==="in"?"+":"−"}${money(e.amount)}</td>
-      <td><div class="actions">${e.pdf?`<button class="ghost" onclick="downloadPDF('${e.id}')">Download PDF</button>`:""}<button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button><button class="ghost" onclick="editEntry('${e.id}')">Edit</button><button class="danger" onclick="deleteEntry('${e.id}')">Delete</button></div></td>
+      <td><div class="actions">
+        ${e.pdf?`<button class="ghost" onclick="downloadPDF('${e.id}')">Download PDF</button>`:""}
+        <button class="ghost" onclick="chooseEntryPhoto('${e.id}')">${e.photo?"Replace photo":"Add photo"}</button>
+        <button class="ghost" onclick="editEntry('${e.id}')">Edit</button>
+        <button class="ghost" onclick="chooseEmailInvoice('${e.id}')">${e.emailInvoice?"Replace email invoice":"Add email invoice"}</button>
+        ${e.emailInvoice?`<button class="ghost" onclick="downloadEmailInvoice('${e.id}')">Download email invoice</button>`:""}
+        <button class="danger" onclick="deleteEntry('${e.id}')">Delete</button>
+      </div></td>
     </tr>`).join("") : `<tr><td colspan="6" class="muted">No entries for this tax year yet.</td></tr>`;
 
   const byCat = {};
