@@ -80,7 +80,7 @@
         <label><input type="radio" name="type" value="out" checked> Money out</label>
       </div>
       <label>Date<input type="date" name="date" required></label>
-      <label>Amount (£)<input type="number" name="amount" step="0.01" min="0" required inputmode="decimal"></label>
+      <label>Amount (£)<input type="number" name="amount" step="0.01" min="0" required inputmode="decimal"><span class="muted" id="saveMsg" role="status"></span></label>
       <label>Category
         <select name="category" class="f" id="cat"></select>
       </label>
@@ -103,7 +103,7 @@
       <div class="full row">
         <button type="submit" id="saveButton">Save entry</button>
         <button type="button" class="ghost" id="cancelEdit" onclick="cancelEditing()" hidden>Cancel edit</button>
-        <span class="muted" id="saveMsg" role="status"></span>
+        <button type="button" class="ghost" id="rescan" hidden>Scan photo again</button>
       </div>
     </form>
   </section>
@@ -298,6 +298,8 @@ async function addEntry(ev){
 }
 
 function clearReview(){
+  document.getElementById("rescan").hidden=true;
+  document.getElementById("saveButton").disabled=false;
   selectedReceipt=null;
   scannedFields={};
   scan++;
@@ -690,22 +692,32 @@ function parseReceipt(text,tsv){
 async function retrySettlementRow(worker,image,tsv){
   const adjustment=tsv?.split(/\r?\n/).map(line=>line.split("\t"))
     .find(cells=>cells[0]==="5" && /adjustment/i.test(cells[11]||""));
-  if(!adjustment) return null;
   const source=new Image();
   source.src=image;
   await source.decode();
-  const height=Number(adjustment[9]);
-  const top=Number(adjustment[7])+height;
-  const band=Math.min(height*3,source.height-top);
-  if(band<=0) return null;
-  const crop=document.createElement("canvas");
-  crop.width=source.width*2;
-  crop.height=Math.ceil(band*2);
-  crop.getContext("2d").drawImage(source,0,top,source.width,band,0,0,crop.width,crop.height);
   await worker.setParameters({tessedit_pageseg_mode:"6"});
-  const {data}=await worker.recognize(crop,{}, {text:true,tsv:true});
-  return parseReceipt(data.text,data.tsv).settlement ? parseReceipt(data.text,data.tsv).amount : null;
+  const bands=[];
+  if(adjustment){
+    const height=Number(adjustment[9]);
+    bands.push([Number(adjustment[7])+height,height*3]);
+  }
+  bands.push([Math.floor(source.height*0.55),Math.ceil(source.height*0.45)]);
+  for(const [top,height] of bands){
+    const band=Math.min(height,source.height-top);
+    if(band<=0) continue;
+    const scale=Math.min(2,4096/source.width);
+    const crop=document.createElement("canvas");
+    crop.width=Math.round(source.width*scale);
+    crop.height=Math.ceil(band*scale);
+    crop.getContext("2d").drawImage(source,0,top,source.width,band,0,0,crop.width,crop.height);
+    const {data}=await worker.recognize(crop,{}, {text:true,tsv:true});
+    const result=parseReceipt(data.text,data.tsv);
+    if(result.settlement && result.amount!=null) return result.amount;
+  }
+  return null;
 }
+
+document.getElementById("rescan").onclick=()=>readReceipt(selectedReceipt);
 
 async function readReceipt(file){
   const form=document.getElementById("f");
@@ -722,7 +734,9 @@ async function readReceipt(file){
   document.getElementById("preview").src=previewURL;
   document.getElementById("review").hidden=false;
   const initial={date:form.date.value,amount:form.amount.value,invoice:form.invoice.value};
-  msg.textContent="Reading invoice… You can also enter details manually.";
+  const button=document.getElementById("saveButton");
+  button.disabled=true;
+  msg.textContent="Reading invoice… Wait for the scan to finish before saving.";
   try {
     await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
     if(token!==scan) return;
@@ -766,6 +780,11 @@ async function readReceipt(file){
     if(token===scan) msg.textContent=err.message?.includes("JPEG or PNG")
       ? "This image could not be opened. Try uploading a PNG screenshot or JPEG photo."
       : "The scanner could not start. Check your connection and select the image again, or enter its details manually.";
+  } finally {
+    if(token===scan){
+      button.disabled=false;
+      document.getElementById("rescan").hidden=false;
+    }
   }
 }
 </script>
