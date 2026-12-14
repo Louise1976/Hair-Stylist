@@ -106,6 +106,7 @@
       <div class="full row">
         <button type="submit" id="saveButton">Save entry</button>
         <button type="button" class="ghost" id="cancelEdit" onclick="cancelEditing()" hidden>Cancel edit</button>
+        <span id="scanResult" class="full" role="status"></span>
         <button type="button" class="ghost" id="rescan" hidden>Scan photo again</button>
       </div>
     </form>
@@ -308,6 +309,7 @@ async function addEntry(ev){
 }
 
 function clearReview(){
+  document.getElementById("scanResult").textContent="";
   document.getElementById("rescan").hidden=true;
   document.getElementById("saveButton").disabled=false;
   selectedReceipt=null;
@@ -697,12 +699,73 @@ function parseReceipt(text,tsv){
   return {date,amount,invoice,...settlementTotal(lines,tableRows(tsv))};
 }
 
-async function retrySettlementRow(worker,image,tsv){
+async function readPayoutCells(worker,source){
+  const canvas=document.createElement("canvas");
+  const width=canvas.width=source.width;
+  const height=canvas.height=source.height;
+  const ctx=canvas.getContext("2d");
+  ctx.drawImage(source,0,0);
+  const pixels=ctx.getImageData(0,0,width,height).data;
+  const dark=(x,y)=>pixels[(y*width+x)*4+1]<120;
+  const rules=[];
+  for(let y=0;y<height;y++){
+    let start=0;
+    for(let x=0;x<=width;x++){
+      if(x<width && dark(x,y)) continue;
+      if(x-start>width*0.27){
+        const last=rules.at(-1);
+        if(last && last.end===y-1) last.end=y;
+        else rules.push({y,end:y,left:start,right:x});
+      }
+      start=x+1;
+    }
+  }
+  for(let i=rules.length-1;i>=4;i--){
+    const bottom=rules[i], top=rules[i-1];
+    const rowHeight=bottom.y-top.end-1;
+    const span=bottom.right-bottom.left;
+    if(rowHeight<9 || rowHeight>span/7) continue;
+    const uniform=rules.slice(i-4,i).every((rule,j)=>
+      Math.abs(rule.left-bottom.left)<span*0.04 &&
+      Math.abs(rule.right-bottom.right)<span*0.04 &&
+      Math.abs(rules[i-3+j].y-rule.end-1-rowHeight)<rowHeight*0.35);
+    if(!uniform) continue;
+    const row=document.createElement("canvas");
+    row.width=1200;
+    row.height=Math.round(rowHeight*1200/span)+32;
+    const out=row.getContext("2d");
+    out.fillStyle="white";
+    out.fillRect(0,0,row.width,row.height);
+    out.drawImage(source,bottom.left,top.end+1,span,rowHeight,10,16,1180,row.height-32);
+    const frame=out.getImageData(0,0,row.width,row.height);
+    for(let x=0;x<row.width;x++){
+      let ink=0;
+      for(let y=16;y<row.height-16;y++){
+        if(frame.data[(y*row.width+x)*4+1]<125) ink++;
+      }
+      for(let y=16;y<row.height-16;y++){
+        const offset=(y*row.width+x)*4;
+        const tone=ink>(row.height-32)*0.93 ? 255 : frame.data[offset+1];
+        frame.data.fill(tone>155?255:tone,offset,offset+3);
+      }
+    }
+    out.putImageData(frame,0,0);
+    await worker.setParameters({tessedit_pageseg_mode:"7"});
+    const {data}=await worker.recognize(row);
+    const payout=settlementTotal([data.text.trim()],[]);
+    return payout?.amount ?? null;
+  }
+  return null;
+}
+
+async function retrySettlementRow(worker,image,tsv,weekly){
   const adjustment=tsv?.split(/\r?\n/).map(line=>line.split("\t"))
     .find(cells=>cells[0]==="5" && /adjustment/i.test(cells[11]||""));
   const source=new Image();
   source.src=image;
   await source.decode();
+  const payout=await readPayoutCells(worker,source);
+  if(payout!=null || !weekly) return payout;
   await worker.setParameters({tessedit_pageseg_mode:"6"});
   const bands=[];
   if(adjustment){
@@ -744,6 +807,8 @@ async function readReceipt(file){
   const initial={date:form.date.value,amount:form.amount.value,invoice:form.invoice.value};
   const button=document.getElementById("saveButton");
   button.disabled=true;
+  const feedback=document.getElementById("scanResult");
+  feedback.textContent="Scanning photo…";
   msg.textContent="Reading invoice… Wait for the scan to finish before saving.";
   try {
     await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
@@ -756,8 +821,8 @@ async function readReceipt(file){
       try {
         res=await worker.recognize(image,{}, {text:true,tsv:true});
         const initialResult=parseReceipt(res.data.text,res.data.tsv);
-        if(token===scan && initialResult.settlement && initialResult.amount==null){
-          retryAmount=await retrySettlementRow(worker,image,res.data.tsv);
+        if(token===scan && initialResult.amount==null){
+          retryAmount=await retrySettlementRow(worker,image,res.data.tsv,initialResult.settlement);
         }
       }
       finally { await worker.terminate(); }
@@ -779,8 +844,8 @@ async function readReceipt(file){
       msg.textContent="Weekly settlement detected. Enter the amount from Total Left Due (By BACS) if the scan could not read it.";
       return;
     }
-    if(settlement && found.includes("amount")){
-      msg.textContent="Check the amount against Total Left Due (By BACS) and choose the correct Money in or Money out option before saving.";
+    if((settlement || retryAmount!=null) && found.includes("amount")){
+      msg.textContent="BACS payment read as "+money(amount)+". Check the amount and Money in or Money out before saving.";
       return;
     }
     msg.textContent=found.length?"Please check the scanned "+found.join(", ")+". Enter any missing details.":"Check the photo and enter the details manually.";
@@ -790,6 +855,7 @@ async function readReceipt(file){
       : "The scanner could not start. Check your connection and select the image again, or enter its details manually.";
   } finally {
     if(token===scan){
+      feedback.textContent=msg.textContent;
       button.disabled=false;
       document.getElementById("rescan").hidden=false;
     }
